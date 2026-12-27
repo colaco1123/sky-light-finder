@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-tool="sky">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>What was that light in the sky?</title>
+<meta name="description" content="Say where you were, when, and which way you looked. Get the satellites, planets and stars that fit.">
+<link rel="stylesheet" href="shared/style.css">
+<link rel="icon" href="icon.svg">
+<style>
+  .chart{max-width:30rem;margin:0 auto}
+  .chart text.compass{font-size:14px;font-weight:650;fill:var(--ink)}
+  .track{fill:none;stroke:var(--muted);stroke-width:2;opacity:.55}
+  .picked .track{stroke:var(--s1);stroke-width:4;opacity:1}
+  .dot{fill:var(--ink);stroke:var(--card);stroke-width:2}
+  .picked .dot{fill:var(--s2)}
+  .chart .name{fill:var(--ink);font-size:13px;font-weight:650;paint-order:stroke;stroke:var(--card);stroke-width:5px;stroke-linejoin:round}
+  .wedge{fill:var(--soft)}
+  .hit{width:100%;text-align:left;display:block;background:none;border:0;border-top:1px solid var(--line);border-radius:0;padding:1rem .8rem;font-weight:400}
+  .hit[aria-pressed=true]{background:var(--soft)}
+  .hit b{font-size:1.15rem}
+  .hit .level{float:right;font-weight:650;margin-left:1rem}
+  .hit span{display:block}
+  #hits{margin:0 -.4rem 1rem}
+  h1{margin-top:2.6rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>What was that light in the sky?</h1>
+  <p class="lead">Say where you were, when, and which way you looked. You get the satellites, planets and stars that fit, best match first.</p>
+
+  <div class="cols">
+    <form class="card" id="form">
+      <div class="field" id="place"></div>
+      <div class="field">
+        <label for="when">When did you see it?</label>
+        <input id="when" type="datetime-local" required>
+        <button class="link" type="button" id="now">Set to right now</button>
+      </div>
+      <fieldset><legend>How sure are you of the time?</legend><div class="chips" data-name="sure" data-options="exact:To the minute|about:Within 5 minutes|rough:Within 15 minutes" data-value="about"></div></fieldset>
+      <fieldset><legend>Which way were you looking?</legend><div class="chips" data-name="az" data-options=":Not sure|0:North|45:Northeast|90:East|135:Southeast|180:South|225:Southwest|270:West|315:Northwest"></div></fieldset>
+      <fieldset><legend>How high up was it?</legend><div class="chips" data-name="height" data-options=":Not sure|low:Near the horizon|middle:About halfway|high:Almost overhead"></div></fieldset>
+      <fieldset><legend>What did it do?</legend><div class="chips" data-name="motion" data-options=":Not sure|steady:Glided steadily|still:Stayed put|streak:Shot past in seconds"></div></fieldset>
+      <fieldset><legend>What did it look like?</legend><div class="chips" data-name="look" data-options=":Not sure|one:One light|line:A line of lights|blink:Blinking"></div></fieldset>
+      <button class="go" type="submit" id="go">Find matches</button>
+      <p class="small" id="status" aria-live="polite" style="margin:.8rem 0 0"></p>
+    </form>
+
+    <section class="card" id="out" aria-live="polite">
+      <div id="empty">
+        <h2>Your answer shows up here</h2>
+        <p>It works best for sightings from the last few days. Your location is used only inside this page and is never sent anywhere.</p>
+        <p class="small" id="data-age"></p>
+      </div>
+      <div id="result" hidden>
+        <h2 id="verdict"></h2>
+        <p id="summary"></p>
+        <div id="hits"></div>
+        <div class="chart" id="chart"></div>
+        <p class="small">The circle is the whole sky. The middle is straight up and the edge is the horizon. East is on the left because you are looking up, not down at a map.</p>
+        <div id="others"></div>
+        <button type="button" id="share">Share this result</button>
+        <p class="small" id="share-status" aria-live="polite" style="margin:.5rem 0 0">The link includes your place, rounded to about 10 km.</p>
+      </div>
+    </section>
+  </div>
+
+  <details class="card"><summary>How it works, and what it cannot tell you</summary>
+    <p>Orbits for Starlink, the space stations, recent launches and the brightest satellites come from <a href="https://celestrak.org">CelesTrak</a> once a day. The page works out where each one was from your spot, whether the Sun was still shining on it, and how bright it would have looked. It then scores each object against your description.</p>
+    <p>A match means the object really was in that part of the sky. It does not prove it is what you saw. Meteors, planes, drones, balloons and sky lanterns are not in any orbit list, so the page can only suggest them. Satellites can also move between updates, which shifts a pass by a minute or more, most of all for Starlinks launched in the last few days.</p>
+    <p>Brightness is an estimate. Smaller satellites that are not in those four lists are left out because they are almost never visible without a telescope.</p>
+  </details>
+</div>
+<footer><div class="wrap">Free and open source. No account, no tracking. <a href="https://github.com/colaco1123/sky-light-finder">Source code</a></div></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>
