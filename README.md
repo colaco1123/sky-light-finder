@@ -38,6 +38,35 @@ To get orbits locally, run `node scripts/fetch-orbits.mjs data`. CelesTrak asks 
 
 The tests check the orbit maths against the published SGP4 verification case, the Sun against astronomy-engine, and the ranking against made up passes with known answers.
 
+## The WebAssembly orbit core
+
+A search moves every object in the orbit list (about ten thousand) to the time of the sighting, then follows the nearby ones across the whole pass at 15 second steps. That propagation is most of the work, so it runs in C++ compiled to WebAssembly.
+
+- `native/src/sgp4.cpp` is SGP4 and its deep space extension SDP4, following Vallado, Crawford, Hujsak and Kelso, "Revisiting Spacetrack Report #3" (AIAA 2006-6753), with WGS-72 constants. It follows satellite.js term by term, so both give the same positions.
+- The module is freestanding: no libc and no imports. `native/src/fmath.cpp` has the sine, cosine, arctangent, log, exp, cube root and fmod it needs, after the fdlibm algorithms that V8 also uses for `Math`. A small allocator (`heap.cpp`) hands out WebAssembly memory.
+- `readSatellites` sets the whole list up in WebAssembly memory once. `identify` then makes two calls: one moves every object to the asked time and works out where each appears in the sky, the second follows the nearby ones over every step of the pass. Each call crosses into WebAssembly once rather than once per object.
+- If the module cannot load, satellite.js does the work as before. The JavaScript tests run every search both ways and require the same ranked answers.
+
+Measured with `npm run bench` (Node 22.24, a 4 core 2.6 GHz Xeon, a synthetic list of 10,000 objects shaped like the CelesTrak groups the page downloads, median of 7 runs, four sample searches):
+
+| | total for 4 searches | one time step, all objects | setting up the list |
+|---|---|---|---|
+| satellite.js | 693 ms | 10.4 ms | 108 ms |
+| WebAssembly | 290 ms | 4.6 ms | 55 ms |
+| WebAssembly with `Math.sin` etc. imported from JavaScript | 431 ms | 7.8 ms | 61 ms |
+
+Searches ran 2.2 to 2.4 times faster across runs. The trigonometry is now most of the remaining time, and V8 already uses the same algorithms for it, which limits the gain. Importing JavaScript's `Math` functions instead of compiling them in costs a call out of WebAssembly for each one and was slower, so the module carries its own. The same script compares positions: the largest difference from satellite.js was 0.004 mm over 489,814 positions three days either side of the epoch.
+
+Build and test it (needs clang and wasm-ld 18 for the module, CMake and any C++20 compiler for the native tests):
+
+```bash
+npm run build:wasm   # native/build-wasm.sh, writes shared/sgp4.wasm
+npm run test:native  # CMake + CTest: maths against libm, SGP4 against recorded satellite.js states
+npm test             # includes WebAssembly against satellite.js, and identify both ways
+```
+
+`node scripts/make-sgp4-vectors.mjs` records the satellite.js states the native tests check against, for 13 element sets covering near earth, low perigee, 12 and 24 hour resonant, transfer, low inclination and decayed orbits. The built module is committed so the page works straight from the repository. CI rebuilds it with clang 18 and checks it is byte for byte the same.
+
 ## Related tools
 
 - [Will solar work on my roof?](https://github.com/colaco1123/roof-solar-check)

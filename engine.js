@@ -3,6 +3,7 @@
 import { json2satrec, propagate, gstime, eciToEcf, ecfToLookAngles } from './shared/vendor/satellite.js';
 import * as A from './shared/vendor/astronomy.js';
 import { sunVector } from './shared/sun.js';
+import { loadSgp4, elementsOf, jday } from './shared/sgp4-native.js';
 
 const D = Math.PI / 180, RE = 6378.137;
 const mod = (x, n) => ((x % n) + n) % n;
@@ -25,15 +26,54 @@ function launchAges(rows, fetched) {
   return (id) => { const [y, n] = split(id); return sofar + (year - y) * 365.25 - Math.min(365, n / perDay); };
 }
 
-export function readSatellites(rows, fetched = Date.now()) {
-  const out = [], age = launchAges(rows, +new Date(fetched));
-  for (const row of rows) {
-    const o = Object.fromEntries(COLUMNS.map((c, i) => [c, row[i]]));
-    const rec = json2satrec({ ...o, EPHEMERIS_TYPE: 0, CLASSIFICATION_TYPE: 'U', ELEMENT_SET_NO: 999 });
-    if (rec.error) continue;
-    out.push({ rec, name: o.OBJECT_NAME, id: +o.NORAD_CAT_ID, launch: o.OBJECT_ID.slice(0, 8), perDay: +o.MEAN_MOTION,
-      daysUp: age(o.OBJECT_ID), bright: row[14] === 1 });
+let wasm = null;
+const CATALOG = Symbol('WebAssembly catalogue');
+
+/**
+ * Loads the WebAssembly propagator (shared/sgp4.wasm). Afterwards readSatellites
+ * sets catalogues up in it and identify runs its hot loops there. Resolves to
+ * true when it is in use; never rejects, since satellite.js remains the fallback.
+ */
+export async function useNative(source) {
+  try { wasm = await loadSgp4(source); } catch { wasm = null; }
+  return !!wasm;
+}
+/** True when these satellites will be propagated in WebAssembly. */
+export const isNative = (sats) => !!sats[CATALOG];
+
+const toOmm = (row) => Object.fromEntries(COLUMNS.map((c, i) => [c, row[i]]));
+const satrecOf = (o) => json2satrec({ ...o, EPHEMERIS_TYPE: 0, CLASSIFICATION_TYPE: 'U', ELEMENT_SET_NO: 999 });
+const describe = (o, row, age) => ({ name: o.OBJECT_NAME, id: +o.NORAD_CAT_ID, launch: o.OBJECT_ID.slice(0, 8), perDay: +o.MEAN_MOTION,
+  daysUp: age(o.OBJECT_ID), bright: row[14] === 1 });
+
+/** options.native: a loaded propagator, or null to use satellite.js only. Defaults to the one useNative loaded. */
+export function readSatellites(rows, fetched = Date.now(), { native = wasm } = {}) {
+  const age = launchAges(rows, +new Date(fetched));
+  if (native) {
+    try { return readNative(rows, age, native); } catch { /* fall back to satellite.js */ }
   }
+  const out = [];
+  for (const row of rows) {
+    const o = toOmm(row), rec = satrecOf(o);
+    if (rec.error) continue;
+    out.push({ rec, ...describe(o, row, age) });
+  }
+  return out;
+}
+
+function readNative(rows, age, native) {
+  const omm = rows.map(toOmm), elements = new Float64Array(rows.length * 8);
+  omm.forEach((o, i) => elements.set(elementsOf(o), i * 8));
+  const cat = native.catalog(elements), out = [];
+  omm.forEach((o, ix) => {
+    if (cat.errors[ix]) return; // the same orbits satellite.js rejects at their epoch
+    const sat = { ...describe(o, rows[ix], age), ix };
+    // The satellite.js record is only built if something asks for it (lookAt, or the fallback).
+    Object.defineProperty(sat, 'rec', { configurable: true, enumerable: true,
+      get() { const rec = satrecOf(o); Object.defineProperty(this, 'rec', { value: rec, enumerable: true }); return rec; } });
+    out.push(sat);
+  });
+  Object.defineProperty(out, CATALOG, { value: cat });
   return out;
 }
 
@@ -80,17 +120,64 @@ function observerEci(observer, date) {
   return { x: N * Math.cos(observer.latitude) * Math.cos(th), y: N * Math.cos(observer.latitude) * Math.sin(th), z: N * (1 - e2) * s };
 }
 
-/** The part of the pass that is above the horizon and lit by the Sun. */
-function track(sat, observer, t0, halfMs, sky, stepMs = 15000) {
-  const pts = [];
-  for (let t = t0 - halfMs; t <= t0 + halfMs; t += stepMs) {
-    const date = new Date(t), k = lookAt(sat.rec, date, observer);
-    if (!k || k.el < 8 || !isSunlit(k.eci, sky.sun)) continue;
-    const o = observerEci(observer, date);
-    const v = { x: (o.x - k.eci.x) / k.range, y: (o.y - k.eci.y) / k.range, z: (o.z - k.eci.z) / k.range };
-    pts.push({ t, az: k.az, el: k.el, range: k.range, mag: apparentMagnitude(sat, k, sky.sun, v) });
-  }
-  return pts;
+/** One point of a pass, or null when the object is below 8 degrees or in the Earth's shadow. */
+function passPoint(sat, t, k, observer, sky) {
+  if (!k || k.el < 8 || !isSunlit(k.eci, sky.sun)) return null;
+  const o = observerEci(observer, new Date(t));
+  const v = { x: (o.x - k.eci.x) / k.range, y: (o.y - k.eci.y) / k.range, z: (o.z - k.eci.z) / k.range };
+  return { t, az: k.az, el: k.el, range: k.range, mag: apparentMagnitude(sat, k, sky.sun, v) };
+}
+const passTimes = (t0, halfMs, stepMs = 15000) => {
+  const times = [];
+  for (let t = t0 - halfMs; t <= t0 + halfMs; t += stepMs) times.push(t);
+  return times;
+};
+
+// Two ways to move the satellites, with the same results: satellite.js one
+// object at a time, or the WebAssembly module a whole batch per call.
+const viaSatelliteJs = {
+  at(sats, date, observer) {
+    return {
+      position(sat) {
+        const pv = propagate(sat.rec, date);
+        return !pv || !pv.position || Number.isNaN(pv.position.x) ? null : pv.position;
+      },
+      look: (sat) => lookAt(sat.rec, date, observer),
+    };
+  },
+  /** The part of each pass that is above the horizon and lit by the Sun. */
+  tracks(sats, observer, t0, halfMs, sky) {
+    const times = passTimes(t0, halfMs);
+    return sats.map((sat) => times.map((t) => passPoint(sat, t, lookAt(sat.rec, new Date(t), observer), observer, sky)).filter(Boolean));
+  },
+};
+
+function viaWasm(cat) {
+  const lookFrom = (out, i) => ({ az: mod(out[i + 3] / D, 360), el: out[i + 4] / D, range: out[i + 5], eci: { x: out[i], y: out[i + 1], z: out[i + 2] } });
+  return {
+    at(sats, date, observer) {
+      const { out, err } = cat.look(jday(date), observer.latitude, observer.longitude, observer.height);
+      return {
+        position: (sat) => (err[sat.ix] ? null : { x: out[6 * sat.ix], y: out[6 * sat.ix + 1], z: out[6 * sat.ix + 2] }),
+        look: (sat) => (err[sat.ix] ? null : lookFrom(out, 6 * sat.ix)),
+      };
+    },
+    tracks(sats, observer, t0, halfMs, sky) {
+      const times = passTimes(t0, halfMs), steps = times.length;
+      if (!sats.length) return [];
+      const { out, err } = cat.track(sats.map((s) => s.ix), times.map((t) => jday(new Date(t))), observer.latitude, observer.longitude, observer.height);
+      return sats.map((sat, j) => {
+        const pts = [];
+        for (let k = 0; k < steps; k++) {
+          const row = j * steps + k;
+          if (err[row] || out[6 * row + 4] / D < 8) continue; // passPoint would drop it: below 8 degrees
+          const p = passPoint(sat, times[k], lookFrom(out, 6 * row), observer, sky);
+          if (p) pts.push(p);
+        }
+        return pts;
+      });
+    },
+  };
 }
 
 const STARS = [['Sirius', 6.752, -16.72, -1.46], ['Canopus', 6.4, -52.7, -0.74], ['Alpha Centauri', 14.66, -60.83, -0.27], ['Arcturus', 14.261, 19.18, -0.05],
@@ -134,6 +221,13 @@ const seen = (mag) => Math.max(0.03, Math.min(1, 1 - (mag - 0.5) * 0.14));
  * motion: 'steady' | 'still' | 'streak' | ''   look: 'one' | 'line' | 'blink' | ''
  */
 export function identify(sats, q) {
+  if (sats[CATALOG]) {
+    try { return search(sats, q, viaWasm(sats[CATALOG])); } catch (e) { console.warn('WebAssembly propagation failed, using satellite.js', e); }
+  }
+  return search(sats, q, viaSatelliteJs);
+}
+
+function search(sats, q, mover) {
   const date = new Date(q.time), observer = { latitude: q.lat * D, longitude: q.lon * D, height: 0 };
   const sigma = SURE[q.sure] || 5, half = Math.max(4, sigma * 1.6) * 60000;
   const sun = sunVector(date), sunAlt = sunAltitude(date, q.lat, q.lon), sky = { sun };
@@ -142,24 +236,31 @@ export function identify(sats, q) {
   const results = [], trains = new Map();
   let faint = 0;
 
+  // Everything at the asked moment first, to drop what is nowhere near.
+  const now = mover.at(sats, date, observer), near = [];
   for (const sat of sats) {
-    const pv = propagate(sat.rec, date);
-    if (!pv || !pv.position || Number.isNaN(pv.position.x)) continue;
-    const p = pv.position, r = Math.hypot(p.x, p.y, p.z);
+    const p = now.position(sat);
+    if (!p) continue;
+    const r = Math.hypot(p.x, p.y, p.z);
     const gap = Math.acos(Math.max(-1, Math.min(1, (p.x * o.x + p.y * o.y + p.z * o.z) / r / oLen)));
     const reach = Math.acos(Math.min(1, RE / r)) + sat.perDay * 2 * Math.PI * (half / 86400000) + 0.05;
     if (gap > reach) continue;
     if (isWorking(sat)) {
-      const k = lookAt(sat.rec, date, observer);
+      const k = now.look(sat);
       if (k && k.el > 15 && isSunlit(k.eci, sun)) faint++;
       continue; // in its working orbit, normally too dim to notice
     }
-    const points = track(sat, observer, q.time, half, sky);
-    if (!points.length) continue;
-    const item = { sat, points };
-    if (isStarlink(sat) && isFresh(sat)) { if (!trains.has(sat.launch)) trains.set(sat.launch, []); trains.get(sat.launch).push(item); } 
-    else results.push({ kind: 'satellite', name: sat.name, id: sat.id, points });
+    near.push(sat);
   }
+  // Then the whole pass of the rest.
+  const passes = mover.tracks(near, observer, q.time, half, sky);
+  near.forEach((sat, j) => {
+    const points = passes[j];
+    if (!points.length) return;
+    const item = { sat, points };
+    if (isStarlink(sat) && isFresh(sat)) { if (!trains.has(sat.launch)) trains.set(sat.launch, []); trains.get(sat.launch).push(item); }
+    else results.push({ kind: 'satellite', name: sat.name, id: sat.id, points });
+  });
 
   for (const [launch, items] of trains) {
     // Follow the member nearest the asked time, and count how many are up together with it.

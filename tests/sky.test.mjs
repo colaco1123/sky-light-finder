@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { twoline2satrec, propagate, gstime } from '../shared/vendor/satellite.js';
+import { twoline2satrec, propagate } from '../shared/vendor/satellite.js';
 import * as A from '../shared/vendor/astronomy.js';
 import { readSatellites, isSunlit, identify, lookAt, fixedLights, sunAltitude, project, compass, angle } from '../engine.js';
 import { sunVector } from '../shared/sun.js';
 import { zonedToDate, dateToZoned, searchCities, parseCoordinates, nearestCity } from '../shared/places.js';
 import { readFileSync } from 'node:fs';
+import { overhead } from './catalog.mjs';
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg || ''} got ${a}, wanted ${b}`);
 
@@ -33,16 +34,7 @@ test('Earth shadow', () => {
   assert.equal(isSunlit({ x: -2000, y: 7000, z: 0 }, sun), true);
 });
 
-// Builds a circular orbit that passes straight over a place at a time, using only the
-// geometry of the orbit, so the search is tested end to end.
 const D = Math.PI / 180;
-function overhead({ lat, lon, time, inc = 53, perDay = 15.6, name, id, rev = 100, lagSec = 0, launch = '2026-250' }) {
-  const u = Math.asin(Math.sin(lat * D) / Math.sin(inc * D));
-  const dl = Math.atan2(Math.cos(inc * D) * Math.sin(u), Math.cos(u));
-  const lst = gstime(new Date(time)) + lon * D;
-  const raan = (((lst - dl) / D) % 360 + 360) % 360, arg = ((u / D - lagSec * perDay * 360 / 86400) % 360 + 360) % 360;
-  return [name, launch + 'A', new Date(time).toISOString().replace('Z', ''), perDay, 0.0001, inc, raan, 0, arg, id, rev, 0, 0, 0, 0];
-}
 const pune = { lat: 18.53, lon: 73.85 };
 const dusk = Date.UTC(2026, 11, 27, 13, 15); // 18:45 in Pune, Sun about 9 degrees down
 

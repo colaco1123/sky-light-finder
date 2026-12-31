@@ -5,6 +5,9 @@
   "license": "MIT",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "start": "python3 -m http.server 8080"
+    "start": "python3 -m http.server 8080",
+    "build:wasm": "sh native/build-wasm.sh",
+    "test:native": "cmake -S native -B build/native && cmake --build build/native && ctest --test-dir build/native --output-on-failure",
+    "bench": "node scripts/bench-identify.mjs"
   }
 }
