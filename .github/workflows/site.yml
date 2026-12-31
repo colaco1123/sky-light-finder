@@ -21,9 +21,40 @@ jobs:
           node-version: 22
       - run: npm test
 
+  native:
+    # Builds the C++ SGP4 core natively for its unit tests, rebuilds the
+    # WebAssembly module from source, checks it is byte for byte the committed
+    # one, and runs the JavaScript tests against the rebuilt module.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install clang 18 and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 cmake
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+      - name: Test vectors are up to date with satellite.js
+        run: |
+          node scripts/make-sgp4-vectors.mjs
+          git diff --exit-code native/tests/sgp4_vectors.h
+      - name: Native build and unit tests
+        run: |
+          cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/native -j
+          ctest --test-dir build/native --output-on-failure
+      - name: Rebuild the WebAssembly module
+        run: CLANG=clang++-18 sh native/build-wasm.sh shared/sgp4.wasm
+      - name: The committed module matches the source
+        run: git diff --exit-code --stat shared/sgp4.wasm
+      - name: JavaScript tests against the rebuilt module
+        run: npm test
+
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: test
+    needs: [test, native]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,7 +73,10 @@ jobs:
       - id: pages
         uses: actions/configure-pages@v5
       - name: Collect the site
-        run: mkdir _site && cp -r index.html app.js engine.js icon.svg shared _site/
+        run: |
+          mkdir _site && cp -r index.html app.js engine.js icon.svg shared _site/
+          # the WebAssembly propagator and its loader live in shared/
+          test -f _site/shared/sgp4.wasm && test -f _site/shared/sgp4-native.js
       - name: Get orbits
         env:
           LIVE: ${{ steps.pages.outputs.base_url }}

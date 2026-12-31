@@ -1,6 +1,6 @@
 import { $, $$, h, s, hint, chosen, choose, shareLink } from './shared/ui.js';
 import { placePicker, zonedToDate, dateToZoned, clock, loadCities, nearestCity } from './shared/places.js';
-import { readSatellites, identify, compass, brightnessWords, project } from './engine.js';
+import { readSatellites, identify, compass, brightnessWords, project, useNative } from './engine.js';
 
 for (const box of $$('[data-options]')) {
   const { name, options, value = '' } = box.dataset;
@@ -24,9 +24,12 @@ days.then((list) => {
   $('#data-age').textContent = `Orbits last updated ${new Date(list[0].fetched).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`;
 }).catch(() => { $('#data-age').textContent = 'Satellite orbits are not available right now. Planets and stars still work.'; });
 
+// The WebAssembly propagator loads alongside the orbits; without it satellite.js does the work.
+const native = useNative();
 const loaded = new Map();
 async function orbitsFor(time) {
   const list = await days;
+  await native;
   const day = list.reduce((a, b) => (Math.abs(Date.parse(b.fetched) - time) < Math.abs(Date.parse(a.fetched) - time) ? b : a));
   if (!loaded.has(day.file)) {
     const r = await fetch('data/' + day.file);
